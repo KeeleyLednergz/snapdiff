@@ -1,0 +1,102 @@
+# snapdiff
+
+Record what a directory looked like, then ask later what changed.
+
+```bash
+python -m snapdiff save ~/projects/site
+# ... some time later ...
+python -m snapdiff diff ~/.snapdiff/3f9a1c2b7d40/20261118-213004.json
+```
+
+```
+snapshot  2026-11-18 21:30:04  (20261118-213004.json)
+root      /home/k/projects/site
+
+added (2)
+  + static/vendor/chart.min.js  243.1KB
+  + static/vendor/LICENSE.txt  1.1KB
+
+modified (1)
+  ! index.html  12.4KB -> 12.9KB
+
+3 unchanged
+```
+
+## Why this exists
+
+I keep doing the same dumb thing: empty the disk by hand, delete a "temporary"
+folder, then notice a week later that something stopped working and I have no
+idea which file went away. `git status` does not help outside a repo, and it
+does not help with files that were never tracked in the first place.
+
+A snapshot is a flat JSON file with one entry per file: size, mtime, and a
+SHA-256 for anything under 8 MB. Comparing two of them answers "what is
+different" without keeping a second copy of the data.
+
+It is deliberately not a backup tool and not a sync tool. It stores no file
+contents — only enough to tell that something moved.
+
+## Install
+
+No dependencies, Python 3.6+:
+
+```bash
+git clone <this repo>
+cd snapdiff
+python -m snapdiff --version
+```
+
+Or `pip install .` if you want the `snapdiff` command on PATH.
+
+## Commands
+
+| command | what it does |
+|---|---|
+| `save [path]` | write a snapshot; default location is `~/.snapdiff/<hash-of-path>/` |
+| `diff <snapshot>` | compare that snapshot with the tree as it is *now* |
+| `show <snapshot>` | print when it was taken, of what, how big |
+| `list [path]` | list the snapshots recorded for a directory |
+
+`diff --json` prints the full change list, for piping into something else.
+
+## Decisions worth knowing
+
+- **Digest first, timestamps second.** If both sides have a SHA-256, that decides,
+  full stop. mtime is only consulted for files above the hash limit (or when a
+  read failed). This is why a file that was touched but not changed does not show
+  up as modified.
+- **Renames are paired by content.** A `git mv`-style move shows as `~ old -> new`
+  instead of one removal plus one addition, but only when the digests match
+  exactly. A file that was both renamed and edited is reported as removed +
+  added, which is honest about the fact that nothing proves it is the same file.
+- **Fixed exclusion list.** `.git`, `node_modules`, `__pycache__`, virtualenvs and
+  editor metadata are skipped by default; `-x NAME` adds more. There is no
+  include-only mode yet, and no glob support.
+- **Unreadable files do not abort the run.** They land in the snapshot with an
+  `error` field and are counted as changed on the next diff. A snapshot that dies
+  on one permission error is useless in a real home directory.
+- **Snapshot store is outside the tree.** Named snapshots go to
+  `~/.snapdiff/<sha1-of-root>/`, overridable with `$SNAPDIFF_HOME` or `-o`. Storing
+  them inside the watched directory would mean every snapshot contains the
+  previous snapshot.
+
+## Limitations
+
+- Empty directories are not recorded (only files are walked).
+- Symlinks are followed as files; link loops are not detected.
+- No compression and no pruning of old snapshots — delete files from the store
+  directory yourself.
+- Comparison is per-file. Moving a folder of 500 files reports 500 renames, which
+  is correct but noisy.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+## License
+
+MIT
+
+<!-- touched -->

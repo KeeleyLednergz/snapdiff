@@ -1,0 +1,170 @@
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from snapdiff import diff as diffmod
+from snapdiff import snapshot as snapmod
+
+
+class TreeCase(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="snapdiff-test-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def write(self, rel, content, mtime=None):
+        path = os.path.join(self.root, rel)
+        parent = os.path.dirname(path)
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def snap(self):
+        return snapmod.build(self.root)
+
+
+class BuildTests(TreeCase):
+    def test_collects_files_with_relative_paths(self):
+        self.write("a.txt", "a")
+        self.write("sub/b.txt", "b")
+        snap = self.snap()
+        self.assertEqual(sorted(snap["entries"]), ["a.txt", "sub/b.txt"])
+
+    def test_skips_default_excludes(self):
+        self.write("keep.txt", "k")
+        self.write("node_modules/pkg/index.js", "n")
+        self.write(".git/config", "g")
+        snap = self.snap()
+        self.assertEqual(sorted(snap["entries"]), ["keep.txt"])
+
+    def test_extra_exclude(self):
+        self.write("keep.txt", "k")
+        self.write("build/out.bin", "o")
+        snap = snapmod.build(self.root, excludes=["build"])
+        self.assertEqual(sorted(snap["entries"]), ["keep.txt"])
+
+    def test_records_digest(self):
+        self.write("a.txt", "hello")
+        entry = self.snap()["entries"]["a.txt"]
+        self.assertEqual(entry["size"], 5)
+        self.assertEqual(len(entry["sha256"]), 64)
+
+    def test_large_file_skips_digest(self):
+        buf = "x" * 2048
+        self.write("big.bin", buf)
+        old = snapmod.HASH_LIMIT
+        snapmod.HASH_LIMIT = 1024
+        try:
+            entry = self.snap()["entries"]["big.bin"]
+        finally:
+            snapmod.HASH_LIMIT = old
+        self.assertNotIn("sha256", entry)
+
+    def test_save_and_load_roundtrip(self):
+        self.write("a.txt", "a")
+        snap = self.snap()
+        path = os.path.join(self.root, "..", "snap.json")
+        path = os.path.abspath(path)
+        try:
+            snapmod.save(snap, path)
+            again = snapmod.load(path)
+            self.assertEqual(again["entries"], snap["entries"])
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def test_rejects_bad_version(self):
+        path = os.path.join(tempfile.mkdtemp(prefix="snapdiff-bad-"), "s.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"version": 9, "entries": {}}')
+        with self.assertRaises(ValueError):
+            snapmod.load(path)
+        os.remove(path)
+        os.rmdir(os.path.dirname(path))
+
+
+class CompareTests(TreeCase):
+    def test_detects_added_and_removed(self):
+        self.write("stay.txt", "1")
+        self.write("gone.txt", "2")
+        before = self.snap()
+        os.remove(os.path.join(self.root, "gone.txt"))
+        self.write("new.txt", "3")
+        result = diffmod.compare(before, self.snap())
+        self.assertEqual([x["path"] for x in result["added"]], ["new.txt"])
+        self.assertEqual([x["path"] for x in result["removed"]], ["gone.txt"])
+        self.assertEqual(result["modified"], [])
+
+    def test_detects_content_change_at_same_size(self):
+        self.write("a.txt", "abcd")
+        before = self.snap()
+        self.write("a.txt", "abce")
+        result = diffmod.compare(before, self.snap())
+        self.assertEqual(len(result["modified"]), 1)
+        self.assertEqual(result["modified"][0]["path"], "a.txt")
+
+    def test_same_content_is_unchanged_even_if_mtime_moves(self):
+        self.write("a.txt", "abcd", mtime=1000000)
+        before = self.snap()
+        os.utime(os.path.join(self.root, "a.txt"), (2000000, 2000000))
+        result = diffmod.compare(before, self.snap())
+        self.assertEqual(result["modified"], [])
+        self.assertEqual(result["unchanged"], 1)
+
+    def test_rename_is_paired(self):
+        self.write("old-name.txt", "same bytes")
+        before = self.snap()
+        os.rename(os.path.join(self.root, "old-name.txt"), os.path.join(self.root, "new-name.txt"))
+        result = diffmod.compare(before, self.snap())
+        self.assertEqual(result["renamed"], [{"from": "old-name.txt", "to": "new-name.txt"}])
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["removed"], [])
+
+    def test_rewritten_file_is_not_a_rename(self):
+        self.write("one.txt", "aaa")
+        before = self.snap()
+        os.remove(os.path.join(self.root, "one.txt"))
+        self.write("two.txt", "bbb")
+        result = diffmod.compare(before, self.snap())
+        self.assertEqual(result["renamed"], [])
+        self.assertEqual(len(result["added"]), 1)
+        self.assertEqual(len(result["removed"]), 1)
+
+    def test_meta_only_change_without_digest(self):
+        self.write("big.bin", "y" * 64)
+        old_limit = snapmod.HASH_LIMIT
+        snapmod.HASH_LIMIT = 16
+        try:
+            before = self.snap()
+            os.utime(os.path.join(self.root, "big.bin"), (int(time.time()) + 100, int(time.time()) + 100))
+            after = self.snap()
+        finally:
+            snapmod.HASH_LIMIT = old_limit
+        result = diffmod.compare(before, after)
+        self.assertEqual(len(result["modified"]), 1)
+        self.assertEqual(result["modified"][0]["reason"], "mtime")
+
+
+class SummaryTests(TreeCase):
+    def test_counts(self):
+        self.write("a.txt", "1")
+        before = self.snap()
+        self.write("a.txt", "2")
+        self.write("b.txt", "3")
+        result = diffmod.compare(before, self.snap())
+        stats = diffmod.summary(result)
+        self.assertEqual(stats["added"], 1)
+        self.assertEqual(stats["modified"], 1)
+        self.assertEqual(stats["removed"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
