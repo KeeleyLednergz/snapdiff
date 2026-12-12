@@ -153,6 +153,43 @@ class CompareTests(TreeCase):
         self.assertEqual(result["modified"][0]["reason"], "mtime")
 
 
+class IncludeTests(TreeCase):
+    def test_include_only_keeps_matching_files(self):
+        self.write("keep.py", "1")
+        self.write("notes.txt", "2")
+        self.write("src/app.py", "3")
+        snap = snapmod.build(self.root, includes=["*.py"])
+        self.assertEqual(sorted(snap["entries"]), ["keep.py", "src/app.py"])
+
+    def test_star_also_crosses_directories(self):
+        self.write("src/deep/x.py", "1")
+        snap = snapmod.build(self.root, includes=["src/*.py"])
+        self.assertEqual(sorted(snap["entries"]), ["src/deep/x.py"])
+
+    def test_excludes_still_apply_with_includes(self):
+        self.write("a.py", "1")
+        self.write("node_modules/pkg/b.py", "2")
+        snap = snapmod.build(self.root, includes=["*.py"])
+        self.assertEqual(sorted(snap["entries"]), ["a.py"])
+
+    def test_includes_are_recorded_once(self):
+        self.write("a.py", "1")
+        snap = snapmod.build(self.root, includes=["*.py", "*.py"])
+        self.assertEqual(snap["includes"], ["*.py"])
+
+    def test_no_match_gives_empty_snapshot(self):
+        self.write("a.txt", "1")
+        snap = snapmod.build(self.root, includes=["*.rs"])
+        self.assertEqual(snap["entries"], {})
+
+    def test_diff_reuses_recorded_includes(self):
+        self.write("a.py", "1")
+        before = snapmod.build(self.root, includes=["*.py"])
+        self.write("added.txt", "2")
+        after = snapmod.build(self.root, excludes=before["excludes"], includes=before["includes"])
+        self.assertEqual(diffmod.compare(before, after)["added"], [])
+
+
 class SummaryTests(TreeCase):
     def test_counts(self):
         self.write("a.txt", "1")

@@ -59,6 +59,12 @@ Or `pip install .` if you want the `snapdiff` command on PATH.
 
 `diff --json` prints the full change list, for piping into something else.
 
+Only part of a tree:
+
+```bash
+python -m snapdiff save ~/src/api --include '*.py' --include '*.sql'
+```
+
 ## Decisions worth knowing
 
 - **Digest first, timestamps second.** If both sides have a SHA-256, that decides,
@@ -70,8 +76,14 @@ Or `pip install .` if you want the `snapdiff` command on PATH.
   exactly. A file that was both renamed and edited is reported as removed +
   added, which is honest about the fact that nothing proves it is the same file.
 - **Fixed exclusion list.** `.git`, `node_modules`, `__pycache__`, virtualenvs and
-  editor metadata are skipped by default; `-x NAME` adds more. There is no
-  include-only mode yet, and no glob support.
+  editor metadata are skipped by default; `-x NAME` adds more directory names.
+- **Include mode is the other direction.** `-i/--include` takes `fnmatch`
+  patterns matched against the relative path, and when at least one is given
+  only matching files are recorded. The list is stored inside the snapshot, so a
+  later `diff` filters the *new* walk the same way without being told again —
+  otherwise the comparison would report every ignored file as added. There is no
+  `!` negation: an exclude is a directory name, an include is a path pattern, and
+  mixing the two grammars in one flag is how filters become unreadable.
 - **Unreadable files do not abort the run.** They land in the snapshot with an
   `error` field and are counted as changed on the next diff. A snapshot that dies
   on one permission error is useless in a real home directory.
@@ -88,6 +100,12 @@ Or `pip install .` if you want the `snapdiff` command on PATH.
   directory yourself.
 - Comparison is per-file. Moving a folder of 500 files reports 500 renames, which
   is correct but noisy.
+- Include patterns are applied per file after the walk, so they do not make a
+  huge tree any faster: every directory is still visited. Excludes are the ones
+  that prune. Use both if a tree is big *and* you only care about a few files.
+- `fnmatch` is case-insensitive on Windows and case-sensitive everywhere else,
+  because it normalises through `os.path.normcase`. Same command, same tree,
+  different answer on two machines.
 
 ## Tests
 
@@ -98,5 +116,3 @@ python -m unittest discover -s tests -v
 ## License
 
 MIT
-
-<!-- touched -->
