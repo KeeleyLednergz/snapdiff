@@ -61,7 +61,7 @@ def cmd_save(args):
         # file it produces one long line with all the counts crammed together
         sys.stderr.write("\r  %d files" % n if tty else "")
 
-    snap = snapmod.build(root, excludes=args.exclude, progress=progress)
+    snap = snapmod.build(root, excludes=args.exclude, progress=progress, includes=args.include)
     if not args.quiet:
         sys.stderr.write(("\r  %d files\n" if tty else "  %d files\n") % len(snap["entries"]))
 
@@ -78,7 +78,7 @@ def cmd_diff(args):
         sys.stderr.write("snapshot root is gone: %r (pass --path)\n" % (root,))
         return 2
 
-    new = snapmod.build(root, excludes=old.get("excludes"))
+    new = snapmod.build(root, excludes=old.get("excludes"), includes=old.get("includes"))
     result = diffmod.compare(old, new)
     stats = diffmod.summary(result)
 
@@ -151,6 +151,8 @@ def build_parser():
     s.add_argument("path", nargs="?", default=".")
     s.add_argument("-o", "--output", help="write the snapshot here instead of the default store")
     s.add_argument("-x", "--exclude", action="append", default=[], help="extra directory name to skip")
+    s.add_argument("-i", "--include", action="append", default=[],
+                   help="only record files matching this pattern (repeatable)")
     s.add_argument("-q", "--quiet", action="store_true")
     s.set_defaults(func=cmd_save)
 

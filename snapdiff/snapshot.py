@@ -1,5 +1,6 @@
 """Walk a tree and turn it into a flat, comparable mapping."""
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -31,11 +32,25 @@ def digest(path):
     return h.hexdigest()
 
 
-def walk(root, excludes=None):
+def keep(rel, patterns):
+    """True when rel matches any include pattern.
+
+    fnmatch translates the pattern to one regex, so a star crosses "/":
+    "*.py" matches "a/b/c.py". That is what people expect from a command
+    they type once, and it is why the README calls it out.
+    """
+    for pattern in patterns:
+        if fnmatch.fnmatch(rel, pattern):
+            return True
+    return False
+
+
+def walk(root, excludes=None, includes=None):
     """Yield (relative_path, absolute_path) for files under root."""
     skip = set(DEFAULT_EXCLUDES)
     if excludes:
         skip |= set(excludes)
+    patterns = list(includes or [])
     root = os.path.abspath(root)
     for dirpath, dirnames, filenames in os.walk(root):
         # mutate in place so os.walk does not descend into them
@@ -43,6 +58,8 @@ def walk(root, excludes=None):
         for name in sorted(filenames):
             abs_path = os.path.join(dirpath, name)
             rel = os.path.relpath(abs_path, root).replace(os.sep, "/")
+            if patterns and not keep(rel, patterns):
+                continue
             yield rel, abs_path
 
 
@@ -57,14 +74,14 @@ def entry_for(abs_path):
     return item
 
 
-def build(root, excludes=None, progress=None):
+def build(root, excludes=None, progress=None, includes=None):
     root = os.path.abspath(root)
     if not os.path.isdir(root):
         raise NotADirectoryError(root)
 
     entries = {}
     count = 0
-    for rel, abs_path in walk(root, excludes):
+    for rel, abs_path in walk(root, excludes, includes):
         try:
             entries[rel] = entry_for(abs_path)
         except OSError as exc:
@@ -80,6 +97,7 @@ def build(root, excludes=None, progress=None):
         "root": root,
         "created": int(time.time()),
         "excludes": sorted(set(DEFAULT_EXCLUDES) | set(excludes or [])),
+        "includes": sorted(set(includes or [])),
         "entries": entries,
     }
 
