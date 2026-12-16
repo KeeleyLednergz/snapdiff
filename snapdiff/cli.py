@@ -71,25 +71,50 @@ def cmd_save(args):
     return 0
 
 
+def when_of(snap):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(snap.get("created", 0)))
+
+
 def cmd_diff(args):
     old = snapmod.load(args.snapshot)
-    root = args.path or old.get("root")
-    if not root or not os.path.isdir(root):
-        sys.stderr.write("snapshot root is gone: %r (pass --path)\n" % (root,))
-        return 2
 
-    new = snapmod.build(root, excludes=old.get("excludes"), includes=old.get("includes"))
+    if args.other:
+        # two files on disk, nothing to walk: the tree may not even exist any more
+        if args.path:
+            sys.stderr.write("--path is only for comparing against a live tree\n")
+            return 2
+        new = snapmod.load(args.other)
+        root = old.get("root")
+        header = [
+            "snapshot  %s  (%s)" % (when_of(old), os.path.basename(args.snapshot)),
+            "against   %s  (%s)" % (when_of(new), os.path.basename(args.other)),
+        ]
+        if root:
+            header.append("root      %s" % root)
+    else:
+        root = args.path or old.get("root")
+        if not root or not os.path.isdir(root):
+            sys.stderr.write("snapshot root is gone: %r (pass --path)\n" % (root,))
+            return 2
+        new = snapmod.build(root, excludes=old.get("excludes"), includes=old.get("includes"))
+        header = [
+            "snapshot  %s  (%s)" % (when_of(old), os.path.basename(args.snapshot)),
+            "root      %s" % root,
+        ]
+
     result = diffmod.compare(old, new)
     stats = diffmod.summary(result)
 
     if args.json:
-        print(json.dumps({"root": root, "snapshot": os.path.abspath(args.snapshot),
-                          "summary": stats, "changes": result}, ensure_ascii=False, indent=2))
+        payload = {"root": root, "snapshot": os.path.abspath(args.snapshot),
+                   "summary": stats, "changes": result}
+        if args.other:
+            payload["snapshot_to"] = os.path.abspath(args.other)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
-    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(old.get("created", 0)))
-    print("snapshot  %s  (%s)" % (when, os.path.basename(args.snapshot)))
-    print("root      %s" % root)
+    for line in header:
+        print(line)
     print("")
 
     if not any(stats[k] for k in ("added", "removed", "modified", "renamed")):
@@ -156,8 +181,10 @@ def build_parser():
     s.add_argument("-q", "--quiet", action="store_true")
     s.set_defaults(func=cmd_save)
 
-    d = sub.add_parser("diff", help="compare a snapshot against the tree as it is now")
+    d = sub.add_parser("diff", help="compare a snapshot against the tree as it is now, or two snapshots")
     d.add_argument("snapshot")
+    d.add_argument("other", nargs="?",
+                   help="a second snapshot file: compare the two files, not the tree")
     d.add_argument("--path", help="compare against this root instead of the recorded one")
     d.add_argument("--json", action="store_true", help="machine readable output")
     d.set_defaults(func=cmd_diff)
