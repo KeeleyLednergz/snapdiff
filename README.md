@@ -54,10 +54,22 @@ Or `pip install .` if you want the `snapdiff` command on PATH.
 |---|---|
 | `save [path]` | write a snapshot; default location is `~/.snapdiff/<hash-of-path>/` |
 | `diff <snapshot>` | compare that snapshot with the tree as it is *now* |
+| `diff <old> <new>` | compare two saved snapshots (no tree needed) |
 | `show <snapshot>` | print when it was taken, of what, how big |
 | `list [path]` | list the snapshots recorded for a directory |
 
 `diff --json` prints the full change list, for piping into something else.
+
+Two snapshots you already saved:
+
+```bash
+python -m snapdiff diff ~/.snapdiff/3f9a1c2b7d40/20261118-213004.json \
+                       ~/.snapdiff/3f9a1c2b7d40/20261201-081522.json
+```
+
+This form only reads the two files and never walks anything, which is the one
+that still works when the snapshotted tree is gone (or on another machine).
+`--path` is refused there because there is no tree to point at.
 
 Only part of a tree:
 
@@ -87,6 +99,10 @@ python -m snapdiff save ~/src/api --include '*.py' --include '*.sql'
 - **Unreadable files do not abort the run.** They land in the snapshot with an
   `error` field and are counted as changed on the next diff. A snapshot that dies
   on one permission error is useless in a real home directory.
+- **Two snapshots is a file comparison, not a walk.** `diff a.json b.json` loads
+  both and stops there; the header says `against <time>` instead of `root <dir>`,
+  and the JSON output gains a `snapshot_to` key. `diff a.json` keeps its old
+  meaning, so scripts written against 0.2.0 do not change meaning.
 - **Snapshot store is outside the tree.** Named snapshots go to
   `~/.snapdiff/<sha1-of-root>/`, overridable with `$SNAPDIFF_HOME` or `-o`. Storing
   them inside the watched directory would mean every snapshot contains the
