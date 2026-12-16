@@ -1,3 +1,5 @@
+import io
+import json
 import os
 import shutil
 import sys
@@ -7,6 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from snapdiff import cli
 from snapdiff import diff as diffmod
 from snapdiff import snapshot as snapmod
 
@@ -201,6 +204,75 @@ class SummaryTests(TreeCase):
         self.assertEqual(stats["added"], 1)
         self.assertEqual(stats["modified"], 1)
         self.assertEqual(stats["removed"], 0)
+
+
+class TwoSnapshotTests(TreeCase):
+    def save(self, name):
+        path = os.path.abspath(os.path.join(self.root, "..", name))
+        snapmod.save(self.snap(), path)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+        return path
+
+    def run_cli(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        old_out, old_err = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = out, err
+        try:
+            code = cli.main(argv)
+        finally:
+            sys.stdout, sys.stderr = old_out, old_err
+        return code, out.getvalue(), err.getvalue()
+
+    def test_second_snapshot_is_compared_directly(self):
+        self.write("a.txt", "one")
+        self.write("keep.txt", "same")
+        before = self.save("before.json")
+        self.write("a.txt", "two")
+        self.write("b.txt", "new")
+        after = self.save("after.json")
+        code, out, _ = self.run_cli(["diff", before, after])
+        self.assertEqual(code, 0)
+        self.assertIn("+ b.txt", out)
+        self.assertIn("! a.txt", out)
+        self.assertIn("1 unchanged", out)
+
+    def test_two_snapshots_work_after_the_tree_is_gone(self):
+        self.write("a.txt", "one")
+        before = self.save("before.json")
+        self.write("a.txt", "two")
+        after = self.save("after.json")
+        shutil.rmtree(self.root)
+        code, out, _ = self.run_cli(["diff", before, after])
+        self.assertEqual(code, 0)
+        self.assertIn("! a.txt", out)
+
+    def test_path_is_refused_with_a_second_snapshot(self):
+        self.write("a.txt", "one")
+        before = self.save("before.json")
+        self.write("a.txt", "two")
+        after = self.save("after.json")
+        code, _, err = self.run_cli(["diff", before, after, "--path", self.root])
+        self.assertEqual(code, 2)
+        self.assertIn("--path", err)
+
+    def test_json_names_both_snapshots(self):
+        self.write("a.txt", "one")
+        before = self.save("before.json")
+        self.write("a.txt", "two")
+        after = self.save("after.json")
+        code, out, _ = self.run_cli(["diff", before, after, "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual(payload["snapshot_to"], after)
+        self.assertEqual(payload["summary"]["modified"], 1)
+
+    def test_live_diff_still_works_with_one_snapshot(self):
+        self.write("a.txt", "one")
+        before = self.save("before.json")
+        self.write("a.txt", "two")
+        code, out, _ = self.run_cli(["diff", before])
+        self.assertEqual(code, 0)
+        self.assertIn("! a.txt", out)
 
 
 if __name__ == "__main__":
