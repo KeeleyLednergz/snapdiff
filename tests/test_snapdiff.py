@@ -275,5 +275,116 @@ class TwoSnapshotTests(TreeCase):
         self.assertIn("! a.txt", out)
 
 
+class PruneTests(TreeCase):
+    def setUp(self):
+        super().setUp()
+        self.home = tempfile.mkdtemp(prefix="snapdiff-home-")
+        self.addCleanup(shutil.rmtree, self.home, True)
+        old = os.environ.get("SNAPDIFF_HOME")
+        os.environ["SNAPDIFF_HOME"] = self.home
+        self.addCleanup(self._restore_home, old)
+
+    def _restore_home(self, old):
+        if old is None:
+            os.environ.pop("SNAPDIFF_HOME", None)
+        else:
+            os.environ["SNAPDIFF_HOME"] = old
+
+    def run_cli(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        old_out, old_err = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = out, err
+        try:
+            code = cli.main(argv)
+        finally:
+            sys.stdout, sys.stderr = old_out, old_err
+        return code, out.getvalue(), err.getvalue()
+
+    def store(self):
+        return cli.default_path(os.path.abspath(self.root))
+
+    def seed(self, count, start=1700000000, step=3600):
+        """Write `count` snapshots of self.root into the store, oldest first."""
+        folder = self.store()
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        paths = []
+        for i in range(count):
+            created = start + i * step
+            snap = snapmod.build(self.root)
+            snap["created"] = created
+            name = time.strftime("%Y%m%d-%H%M%S", time.localtime(created)) + ".json"
+            path = os.path.join(folder, name)
+            snapmod.save(snap, path)
+            paths.append(path)
+        return paths
+
+    def test_keeps_the_newest_and_removes_the_rest(self):
+        paths = self.seed(5)
+        code, out, _ = self.run_cli(["prune", self.root, "--keep", "2"])
+        self.assertEqual(code, 0)
+        self.assertIn("removed 3", out)
+        left = sorted(os.listdir(self.store()))
+        self.assertEqual(left, sorted(os.path.basename(p) for p in paths[-2:]))
+
+    def test_keep_above_count_removes_nothing(self):
+        self.seed(3)
+        code, out, _ = self.run_cli(["prune", self.root, "--keep", "10"])
+        self.assertEqual(code, 0)
+        self.assertIn("nothing to remove", out)
+        self.assertEqual(len(os.listdir(self.store())), 3)
+
+    def test_dry_run_touches_nothing(self):
+        self.seed(4)
+        code, out, _ = self.run_cli(["prune", self.root, "--keep", "1", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertIn("would remove 3", out)
+        self.assertEqual(len(os.listdir(self.store())), 4)
+
+    def test_keep_zero_is_refused(self):
+        self.seed(2)
+        code, _, err = self.run_cli(["prune", self.root, "--keep", "0"])
+        self.assertEqual(code, 2)
+        self.assertIn("--keep", err)
+        self.assertEqual(len(os.listdir(self.store())), 2)
+
+    def test_snapshot_of_another_root_is_left_alone(self):
+        self.seed(2)
+        other = snapmod.build(self.root)
+        other["root"] = "/somewhere/else"
+        other["created"] = 1800000000
+        foreign = os.path.join(self.store(), "99999999-999999.json")
+        snapmod.save(other, foreign)
+        code, out, _ = self.run_cli(["prune", self.root, "--keep", "1"])
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.exists(foreign))
+        self.assertIn("left alone", out)
+
+    def test_unreadable_file_is_left_alone(self):
+        self.seed(2)
+        junk = os.path.join(self.store(), "20260101-000000.json")
+        with open(junk, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        code, out, _ = self.run_cli(["prune", self.root, "--keep", "1"])
+        self.assertEqual(code, 0)
+        self.assertTrue(os.path.exists(junk))
+        self.assertEqual(len(os.listdir(self.store())), 2)
+
+    def test_json_lists_kept_and_removed(self):
+        self.seed(3)
+        code, out, _ = self.run_cli(["prune", self.root, "--keep", "1", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual(len(payload["removed"]), 2)
+        self.assertEqual(len(payload["kept"]), 1)
+        self.assertEqual(payload["keep"], 1)
+        self.assertFalse(payload["dry_run"])
+
+    def test_no_store_prints_and_succeeds(self):
+        code, out, _ = self.run_cli(["prune", self.root, "--keep", "1"])
+        self.assertEqual(code, 0)
+        self.assertIn("no snapshots", out)
+
+
 if __name__ == "__main__":
     unittest.main()
