@@ -57,6 +57,7 @@ Or `pip install .` if you want the `snapdiff` command on PATH.
 | `diff <old> <new>` | compare two saved snapshots (no tree needed) |
 | `show <snapshot>` | print when it was taken, of what, how big |
 | `list [path]` | list the snapshots recorded for a directory |
+| `prune [path] --keep N` | delete all but the newest N snapshots recorded for that directory |
 
 `diff --json` prints the full change list, for piping into something else.
 
@@ -107,13 +108,20 @@ python -m snapdiff save ~/src/api --include '*.py' --include '*.sql'
   `~/.snapdiff/<sha1-of-root>/`, overridable with `$SNAPDIFF_HOME` or `-o`. Storing
   them inside the watched directory would mean every snapshot contains the
   previous snapshot.
+- **`prune` only deletes what it can read.** Nothing expires on its own, so
+  `prune <path> --keep N` (default 10) removes everything except the newest N.
+  Newest means the `created` value inside the file, not the file name, and only
+  snapshots whose recorded root is the directory being pruned are candidates: a
+  file that fails to load, or was taken of somewhere else, is listed and left
+  alone. `--keep 0` is refused rather than wiping the store, and `--dry-run`
+  prints the same list without removing anything.
 
 ## Limitations
 
 - Empty directories are not recorded (only files are walked).
 - Symlinks are followed as files; link loops are not detected.
-- No compression and no pruning of old snapshots — delete files from the store
-  directory yourself.
+- No compression. Old snapshots stay until `prune` is run; nothing is removed
+  automatically, and `prune` has no size or age threshold, only a count.
 - Comparison is per-file. Moving a folder of 500 files reports 500 renames, which
   is correct but noisy.
 - Include patterns are applied per file after the walk, so they do not make a
