@@ -167,6 +167,89 @@ def cmd_list(args):
     return 0
 
 
+def snapshots_in(folder, root):
+    """Readable snapshots of root in the store folder, oldest first.
+
+    A file is left out when it does not load, carries no usable timestamp, or
+    was taken of a different directory (a store folder that got copied around).
+    Those are reported, never deleted: pruning is not allowed to be the reason
+    someone loses a file it did not understand.
+    """
+    rows = []
+    ignored = []
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            snap = snapmod.load(path)
+        except (OSError, ValueError):
+            ignored.append(name)
+            continue
+        created = snap.get("created")
+        if not isinstance(created, int) or snap.get("root") != root:
+            ignored.append(name)
+            continue
+        rows.append((created, name, path))
+    rows.sort()
+    return rows, ignored
+
+
+def cmd_prune(args):
+    if args.keep < 1:
+        sys.stderr.write("--keep must be at least 1\n")
+        return 2
+
+    root = os.path.abspath(args.path)
+    folder = default_path(root)
+    if not os.path.isdir(folder):
+        print("no snapshots for %s" % root)
+        return 0
+
+    rows, ignored = snapshots_in(folder, root)
+    kept = rows[-args.keep:]
+    doomed = rows[:-args.keep]
+
+    if args.json:
+        payload = {
+            "root": root,
+            "store": folder,
+            "keep": args.keep,
+            "dry_run": bool(args.dry_run),
+            "kept": [row[1] for row in kept],
+            "removed": [row[1] for row in doomed],
+            "ignored": ignored,
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    def stamp(created):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created))
+
+    print("store     %s" % folder)
+    print("%d snapshots, keeping the newest %d" % (len(rows), args.keep))
+    print("")
+    for created, name, _ in kept:
+        print("  keep    %s  %s" % (name, stamp(created)))
+    for created, name, _ in doomed:
+        print("  remove  %s  %s" % (name, stamp(created)))
+    if ignored:
+        print("")
+        print("%d file(s) left alone (not a snapshot of this root)" % len(ignored))
+    print("")
+
+    if args.dry_run:
+        print("would remove %d (dry run)" % len(doomed))
+        return 0
+    for _, _, path in doomed:
+        os.remove(path)
+    if doomed:
+        print("removed %d" % len(doomed))
+    else:
+        print("nothing to remove")
+    return 0
+
+
 def build_parser():
     p = argparse.ArgumentParser(prog="snapdiff", description="directory snapshots and change reports")
     p.add_argument("--version", action="version", version="snapdiff " + __version__)
@@ -196,6 +279,14 @@ def build_parser():
     l = sub.add_parser("list", help="list snapshots taken for a directory")
     l.add_argument("path", nargs="?", default=".")
     l.set_defaults(func=cmd_list)
+
+    pr = sub.add_parser("prune", help="delete old snapshots in the store, keeping the newest ones")
+    pr.add_argument("path", nargs="?", default=".")
+    pr.add_argument("-k", "--keep", type=int, default=10,
+                    help="how many of the newest snapshots to keep (default 10)")
+    pr.add_argument("--dry-run", action="store_true", help="print what would go, remove nothing")
+    pr.add_argument("--json", action="store_true", help="machine readable output")
+    pr.set_defaults(func=cmd_prune)
     return p
 
 
